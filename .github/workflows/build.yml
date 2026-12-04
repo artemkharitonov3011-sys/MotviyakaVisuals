@@ -1,0 +1,429 @@
+name: Build Mod
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Download Gradle
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.10-bin.zip
+          unzip -q gradle-8.10-bin.zip
+          echo "$PWD/gradle-8.10/bin" >> $GITHUB_PATH
+
+      - name: Create project files
+        run: |
+          mkdir -p src/main/java/com/motviya/visuals/mixin
+          mkdir -p src/main/resources/assets/motviyavisuals/lang
+
+          cat > settings.gradle << 'GRADLE_EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          GRADLE_EOF
+
+          cat > gradle.properties << 'GRADLE_EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+          minecraft_version=1.21.11
+          yarn_mappings=1.21.11+build.6
+          loader_version=0.20.1
+          fabric_api_version=0.141.6+1.21.11
+          mod_version=1.0.0
+          maven_group=com.motviya
+          archives_base_name=motviyavisuals
+          GRADLE_EOF
+
+          cat > build.gradle << 'GRADLE_EOF'
+          plugins {
+              id 'fabric-loom' version '1.10-SNAPSHOT'
+          }
+          version = project.mod_version
+          group = project.maven_group
+          base { archivesName = project.archives_base_name }
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+          }
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          GRADLE_EOF
+
+          cat > src/main/resources/fabric.mod.json << 'JSON_EOF'
+          {
+            "schemaVersion": 1,
+            "id": "motviyavisuals",
+            "version": "1.0.0",
+            "name": "MotviyaVisuals",
+            "description": "Client-side visuals for 1.21.11",
+            "authors": ["Motviya", "Lezzyx"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.motviya.visuals.MotviyaVisualsMod"]
+            },
+            "mixins": ["motviyavisuals.mixins.json"],
+            "depends": {
+              "fabricloader": ">=0.16.10",
+              "minecraft": "1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          JSON_EOF
+
+          cat > src/main/resources/motviyavisuals.mixins.json << 'JSON_EOF'
+          {
+            "required": true,
+            "minVersion": "0.8",
+            "package": "com.motviya.visuals.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": [
+              "InGameHudMixin",
+              "HeldItemRendererMixin",
+              "BackgroundRendererMixin",
+              "LightmapTextureManagerMixin"
+            ],
+            "injectors": { "defaultRequire": 1 }
+          }
+          JSON_EOF
+
+          cat > src/main/resources/assets/motviyavisuals/lang/en_us.json << 'JSON_EOF'
+          {
+            "key.motviyavisuals.menu": "MotviyaVisuals Menu",
+            "key.motviyavisuals.toggle": "Toggle Visuals",
+            "category.motviyavisuals.main": "MotviyaVisuals"
+          }
+          JSON_EOF
+
+          cat > src/main/resources/assets/motviyavisuals/lang/ru_ru.json << 'JSON_EOF'
+          {
+            "key.motviyavisuals.menu": "Меню MotviyaVisuals",
+            "key.motviyavisuals.toggle": "Вкл/Выкл визуалы",
+            "category.motviyavisuals.main": "MotviyaVisuals"
+          }
+          JSON_EOF
+
+          cat > src/main/java/com/motviya/visuals/MotviyaConfig.java << 'JAVA_EOF'
+          package com.motviya.visuals;
+
+          public class MotviyaConfig {
+              public boolean enabled = true;
+              public boolean watermarkHud = true;
+              public boolean pulseHud = true;
+              public boolean skyAndFog = true;
+              public boolean handAnimation = true;
+              public boolean softGamma = true;
+              public int themeIndex = 0;
+              public float handScale = 1.0f;
+              public float pulseSpeed = 1.0f;
+
+              public static final String[] THEME_NAMES = {"Pulse Cyan","Rose Pulse","Mint Pulse","Violet Pulse"};
+              public static final int[] ACCENT_COLORS = {0xFF00E5FF,0xFFFF2A85,0xFF2EE6A6,0xFFA855F7};
+              public static final int[] FOG_COLORS = {0x13384C,0x471733,0x113E34,0x2B174A};
+
+              public String getThemeName() { return THEME_NAMES[Math.floorMod(themeIndex, THEME_NAMES.length)]; }
+              public int getAccent() { return ACCENT_COLORS[Math.floorMod(themeIndex, ACCENT_COLORS.length)]; }
+              public int getFogRgb() { return FOG_COLORS[Math.floorMod(themeIndex, FOG_COLORS.length)]; }
+              public static float clamp(float v, float min, float max) { return Math.max(min, Math.min(max, v)); }
+          }
+          JAVA_EOF
+
+          cat > src/main/java/com/motviya/visuals/MotviyaVisualsMod.java << 'JAVA_EOF'
+          package com.motviya.visuals;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.option.KeyBinding;
+          import net.minecraft.client.util.InputUtil;
+          import net.minecraft.text.Text;
+          import org.lwjgl.glfw.GLFW;
+
+          public class MotviyaVisualsMod implements ClientModInitializer {
+              public static final MotviyaConfig CONFIG = new MotviyaConfig();
+              private static float phase = 0.0f;
+              private static float smoothWave = 0.0f;
+              private static boolean beat = false;
+              private static KeyBinding menuKey;
+              private static KeyBinding toggleKey;
+
+              @Override
+              public void onInitializeClient() {
+                  menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                      "key.motviyavisuals.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, "category.motviyavisuals.main"));
+                  toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                      "key.motviyavisuals.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_P, "category.motviyavisuals.main"));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      if (client == null || client.player == null) { smoothWave *= 0.8f; beat = false; return; }
+                      while (menuKey.wasPressed()) client.setScreen(new MotviyaMenuScreen(client.currentScreen));
+                      while (toggleKey.wasPressed()) {
+                          CONFIG.enabled = !CONFIG.enabled;
+                          client.player.sendMessage(Text.literal("§b[MotviyaVisuals] §fСостояние: " + (CONFIG.enabled ? "§aВКЛ" : "§cВЫКЛ")), true);
+                      }
+                      if (!CONFIG.enabled) { smoothWave *= 0.75f; beat = false; return; }
+                      float bpm = getBpm(client);
+                      float step = (bpm / 60.0f) * 0.05f * MotviyaConfig.clamp(CONFIG.pulseSpeed, 0.4f, 2.2f);
+                      phase = (phase + step) % 1.0f;
+                      beat = (phase < 0.20f) || (phase > 0.32f && phase < 0.48f);
+                      double waveRaw = Math.pow(Math.max(0.0, Math.sin(phase * Math.PI * 2.0)), 2.6);
+                      float target = CONFIG.pulseHud ? (float) waveRaw : 0.0f;
+                      smoothWave += (target - smoothWave) * 0.35f;
+                  });
+              }
+
+              public static float getBpm(MinecraftClient client) {
+                  if (client == null || client.player == null) return 72.0f;
+                  float maxHp = Math.max(1.0f, client.player.getMaxHealth());
+                  float hpLoss = 1.0f - MotviyaConfig.clamp(client.player.getHealth() / maxHp, 0.0f, 1.0f);
+                  double speed = client.player.getVelocity().horizontalLength();
+                  float speedBonus = MotviyaConfig.clamp((float) (speed * 115.0), 0.0f, 38.0f);
+                  return MotviyaConfig.clamp(68.0f + hpLoss * 58.0f + speedBonus, 45.0f, 185.0f);
+              }
+              public static float getWave() { return CONFIG.enabled && CONFIG.pulseHud ? MotviyaConfig.clamp(smoothWave, 0.0f, 1.0f) : 0.0f; }
+              public static boolean isBeat() { return CONFIG.enabled && beat; }
+          }
+          JAVA_EOF
+
+          cat > src/main/java/com/motviya/visuals/MotviyaMenuScreen.java << 'JAVA_EOF'
+          package com.motviya.visuals;
+
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.text.Text;
+
+          public class MotviyaMenuScreen extends Screen {
+              private final Screen parent;
+
+              public MotviyaMenuScreen(Screen parent) {
+                  super(Text.literal("MotviyaVisuals • 1.21.11"));
+                  this.parent = parent;
+              }
+
+              @Override
+              protected void init() {
+                  this.clearChildren();
+                  int w = 236, h = 20, x = (this.width - w) / 2, y = 42, step = 23, i = 0;
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Тема: §b" + MotviyaVisualsMod.CONFIG.getThemeName()), b -> {
+                      MotviyaVisualsMod.CONFIG.themeIndex = (MotviyaVisualsMod.CONFIG.themeIndex + 1) % MotviyaConfig.THEME_NAMES.length;
+                      b.setMessage(Text.literal("Тема: §b" + MotviyaVisualsMod.CONFIG.getThemeName()));
+                  }).dimensions(x, y + step * i++, w, h).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("HUD & Пульс: " + onOff(MotviyaVisualsMod.CONFIG.pulseHud)), b -> {
+                      MotviyaVisualsMod.CONFIG.pulseHud = !MotviyaVisualsMod.CONFIG.pulseHud;
+                      b.setMessage(Text.literal("HUD & Пульс: " + onOff(MotviyaVisualsMod.CONFIG.pulseHud)));
+                  }).dimensions(x, y + step * i++, w, h).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Sky & Туман: " + onOff(MotviyaVisualsMod.CONFIG.skyAndFog)), b -> {
+                      MotviyaVisualsMod.CONFIG.skyAndFog = !MotviyaVisualsMod.CONFIG.skyAndFog;
+                      b.setMessage(Text.literal("Sky & Туман: " + onOff(MotviyaVisualsMod.CONFIG.skyAndFog)));
+                  }).dimensions(x, y + step * i++, w, h).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Анимация рук: " + onOff(MotviyaVisualsMod.CONFIG.handAnimation)), b -> {
+                      MotviyaVisualsMod.CONFIG.handAnimation = !MotviyaVisualsMod.CONFIG.handAnimation;
+                      b.setMessage(Text.literal("Анимация рук: " + onOff(MotviyaVisualsMod.CONFIG.handAnimation)));
+                  }).dimensions(x, y + step * i++, w, h).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Сила рук: §e" + String.format("%.2fx", MotviyaVisualsMod.CONFIG.handScale)), b -> {
+                      float next = MotviyaVisualsMod.CONFIG.handScale + 0.25f;
+                      if (next > 1.75f) next = 0.50f;
+                      MotviyaVisualsMod.CONFIG.handScale = next;
+                      b.setMessage(Text.literal("Сила рук: §e" + String.format("%.2fx", MotviyaVisualsMod.CONFIG.handScale)));
+                  }).dimensions(x, y + step * i++, w, h).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Мягкая яркость: " + onOff(MotviyaVisualsMod.CONFIG.softGamma)), b -> {
+                      MotviyaVisualsMod.CONFIG.softGamma = !MotviyaVisualsMod.CONFIG.softGamma;
+                      b.setMessage(Text.literal("Мягкая яркость: " + onOff(MotviyaVisualsMod.CONFIG.softGamma)));
+                  }).dimensions(x, y + step * i++, w, h).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Закрыть"), b -> this.close()).dimensions(x, y + step * i + 6, w, h).build());
+              }
+
+              private String onOff(boolean v) { return v ? "§aВКЛ" : "§cВЫКЛ"; }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+                  context.fill(0, 0, this.width, this.height, 0xB0070B14);
+                  int pw = 256, ph = 236, px = (this.width - pw) / 2, py = 22;
+                  int accent = MotviyaVisualsMod.CONFIG.getAccent();
+                  context.fill(px, py, px + pw, py + ph, 0xE60B1220);
+                  context.fill(px, py, px + pw, py + 2, accent);
+                  context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, py + 8, accent);
+                  super.render(context, mouseX, mouseY, delta);
+              }
+
+              @Override
+              public void close() { if (this.client != null) this.client.setScreen(this.parent); }
+          }
+          JAVA_EOF
+
+          cat > src/main/java/com/motviya/visuals/mixin/BackgroundRendererMixin.java << 'JAVA_EOF'
+          package com.motviya.visuals.mixin;
+
+          import com.motviya.visuals.MotviyaConfig;
+          import com.motviya.visuals.MotviyaVisualsMod;
+          import net.minecraft.client.render.BackgroundRenderer;
+          import net.minecraft.client.world.ClientWorld;
+          import net.minecraft.entity.Entity;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+          @Mixin(BackgroundRenderer.class)
+          public class BackgroundRendererMixin {
+              @Inject(method = "getFogColor", at = @At("RETURN"), cancellable = true)
+              private static void motviyaFogColor(ClientWorld world, Entity entity, float viewDistance, boolean thickFog, float tickDelta, CallbackInfoReturnable<Integer> cir) {
+                  if (!MotviyaVisualsMod.CONFIG.enabled || !MotviyaVisualsMod.CONFIG.skyAndFog) return;
+                  int orig = cir.getReturnValueI();
+                  int custom = MotviyaVisualsMod.CONFIG.getFogRgb();
+                  int r = Math.round(((orig >> 16) & 0xFF) * 0.65f + ((custom >> 16) & 0xFF) * 0.35f);
+                  int g = Math.round(((orig >> 8) & 0xFF) * 0.65f + ((custom >> 8) & 0xFF) * 0.35f);
+                  int b = Math.round((orig & 0xFF) * 0.65f + (custom & 0xFF) * 0.35f);
+                  r = (int) MotviyaConfig.clamp(r, 0, 255);
+                  g = (int) MotviyaConfig.clamp(g, 0, 255);
+                  b = (int) MotviyaConfig.clamp(b, 0, 255);
+                  cir.setReturnValue((orig & 0xFF000000) | (r << 16) | (g << 8) | b);
+              }
+          }
+          JAVA_EOF
+
+          cat > src/main/java/com/motviya/visuals/mixin/HeldItemRendererMixin.java << 'JAVA_EOF'
+          package com.motviya.visuals.mixin;
+
+          import com.motviya.visuals.MotviyaConfig;
+          import com.motviya.visuals.MotviyaVisualsMod;
+          import net.minecraft.client.render.item.HeldItemRenderer;
+          import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.util.Arm;
+          import net.minecraft.util.math.RotationAxis;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          @Mixin(HeldItemRenderer.class)
+          public class HeldItemRendererMixin {
+              @Inject(method = "applySwingOffset", at = @At("TAIL"))
+              private void motviyaHandSwing(MatrixStack matrices, Arm arm, float swingProgress, CallbackInfo ci) {
+                  if (matrices == null || !MotviyaVisualsMod.CONFIG.enabled || !MotviyaVisualsMod.CONFIG.handAnimation) return;
+                  if (swingProgress <= 0.0f) return;
+                  float p = MotviyaConfig.clamp(swingProgress, 0.0f, 1.0f);
+                  float curve = (float) Math.sin(p * Math.PI);
+                  float scale = MotviyaConfig.clamp(MotviyaVisualsMod.CONFIG.handScale, 0.5f, 1.75f);
+                  int sign = (arm == Arm.RIGHT) ? 1 : -1;
+                  matrices.translate(sign * 0.035f * curve * scale, 0.02f * curve * scale, -0.02f * curve * scale);
+                  matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(sign * (-14.0f * curve * scale)));
+                  matrices.multiply(RotationAxis.POSITIVE_X.rotationDegrees(-10.0f * curve * scale));
+              }
+          }
+          JAVA_EOF
+
+          cat > src/main/java/com/motviya/visuals/mixin/InGameHudMixin.java << 'JAVA_EOF'
+          package com.motviya.visuals.mixin;
+
+          import com.motviya.visuals.MotviyaVisualsMod;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.hud.InGameHud;
+          import net.minecraft.client.render.RenderTickCounter;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          @Mixin(InGameHud.class)
+          public class InGameHudMixin {
+              @Inject(method = "render", at = @At("TAIL"))
+              private void motviyaHud(DrawContext context, RenderTickCounter tickCounter, CallbackInfo ci) {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (mc == null || mc.player == null || mc.options == null || mc.options.hudHidden) return;
+                  if (!MotviyaVisualsMod.CONFIG.enabled) return;
+                  int sw = mc.getWindow().getScaledWidth();
+                  int sh = mc.getWindow().getScaledHeight();
+                  if (sw <= 0 || sh <= 0) return;
+                  int accent = MotviyaVisualsMod.CONFIG.getAccent();
+                  float wave = MotviyaVisualsMod.getWave();
+                  if (MotviyaVisualsMod.CONFIG.watermarkHud) {
+                      int bpm = Math.round(MotviyaVisualsMod.getBpm(mc));
+                      int fps = mc.getCurrentFps();
+                      int hp = Math.max(0, Math.round(mc.player.getHealth()));
+                      String line = "MotviyaVisuals  |  " + fps + " FPS  |  " + bpm + " BPM  |  HP " + hp;
+                      int bx = 8, by = 8;
+                      int bw = mc.textRenderer.getWidth(line) + 14;
+                      int bh = 22;
+                      context.fill(bx, by, bx + bw, by + bh, 0xCC090F1C);
+                      context.fill(bx, by, bx + bw, by + 2, accent);
+                      context.drawTextWithShadow(mc.textRenderer, line, bx + 7, by + 6, 0xF8FAFC);
+                      int barW = Math.max(6, Math.round((bw - 14) * (0.25f + wave * 0.75f)));
+                      context.fill(bx + 7, by + bh - 3, bx + 7 + barW, by + bh - 1, MotviyaVisualsMod.isBeat() ? 0xFFFFFFFF : accent);
+                  }
+                  if (MotviyaVisualsMod.CONFIG.pulseHud && wave > 0.02f) {
+                      int alpha = Math.min(72, Math.max(4, Math.round(wave * 64)));
+                      int col = (alpha << 24) | (accent & 0x00FFFFFF);
+                      int thick = 1 + Math.min(3, Math.round(wave * 3));
+                      context.fill(0, 0, sw, thick, col);
+                      context.fill(0, sh - thick, sw, sh, col);
+                  }
+              }
+          }
+          JAVA_EOF
+
+          cat > src/main/java/com/motviya/visuals/mixin/LightmapTextureManagerMixin.java << 'JAVA_EOF'
+          package com.motviya.visuals.mixin;
+
+          import com.motviya.visuals.MotviyaVisualsMod;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.render.LightmapTextureManager;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          @Mixin(LightmapTextureManager.class)
+          public class LightmapTextureManagerMixin {
+              @Inject(method = "update", at = @At("HEAD"))
+              private void motviyaGamma(float tickProgress, CallbackInfo ci) {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (mc == null || mc.options == null) return;
+                  if (MotviyaVisualsMod.CONFIG.enabled && MotviyaVisualsMod.CONFIG.softGamma) {
+                      if (mc.options.getGamma().getValue() < 4.5) mc.options.getGamma().setValue(4.5);
+                  }
+              }
+          }
+          JAVA_EOF
+
+      - name: Build with Gradle
+        run: gradle build --no-daemon
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: motviyavisuals-jar
+          path: build/libs/*.jar
+          
